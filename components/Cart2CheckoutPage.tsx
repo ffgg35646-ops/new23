@@ -122,6 +122,10 @@ export default function Cart2CheckoutPage() {
   const [discountMessage, setDiscountMessage] = useState('');
   const [discountError, setDiscountError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const productQuantity = (draft?.items || []).reduce(
+    (sum, item) => sum + Math.max(1, Math.floor(Number(item.quantity) || 1)),
+    0
+  );
 
   useEffect(() => {
     let saved: CheckoutDraft | null = null;
@@ -191,12 +195,12 @@ export default function Cart2CheckoutPage() {
     setMonths((current) => installmentSettings.months.includes(Number(current))
       ? current
       : String(installmentSettings.months[0] ?? ''));
-    const allowedPayments = installmentSettings.downPayments.filter((amount) => amount < totals.total);
+    const allowedPayments = installmentSettings.downPayments.filter((amount) => productQuantity > 0 && amount * productQuantity < totals.total);
     setDownPayment((current) => allowedPayments.includes(Number(current))
       ? current
       : String(allowedPayments[0] ?? ''));
     if (!installmentSettings.enabled) setMethod('cash');
-  }, [installmentSettings, totals.total]);
+  }, [installmentSettings, totals.total, productQuantity]);
 
   useEffect(() => {
     if (!draftLoaded || !draft?.items?.length || totals.discountCode) return;
@@ -234,21 +238,22 @@ export default function Cart2CheckoutPage() {
   }, [draftLoaded, draft?.items, totals.discountCode]);
 
   const validDownPayments = useMemo(
-    () => (installmentSettings?.downPayments || []).filter((amount) => amount < totals.total),
-    [installmentSettings, totals.total]
+    () => (installmentSettings?.downPayments || []).filter((amount) => productQuantity > 0 && amount * productQuantity < totals.total),
+    [installmentSettings, totals.total, productQuantity]
   );
   const availableMonths = installmentSettings?.months || [];
   const selectedDownPayment = Number(downPayment);
+  const selectedTotalDownPayment = roundMoney(selectedDownPayment * productQuantity);
   const selectedMonths = Number(months);
   const validInstallmentSelection = Boolean(installmentSettings?.enabled)
     && validDownPayments.includes(selectedDownPayment)
     && availableMonths.includes(selectedMonths);
   const monthlyAmount = validInstallmentSelection
-    ? roundMoney(Math.max(0, totals.total - selectedDownPayment) / selectedMonths)
+    ? roundMoney(Math.max(0, totals.total - selectedTotalDownPayment) / selectedMonths)
     : 0;
   const scheduleRows = useMemo(
-    () => validInstallmentSelection ? buildSchedule(totals.total, selectedDownPayment, selectedMonths) : [],
-    [totals.total, selectedDownPayment, selectedMonths, validInstallmentSelection]
+    () => validInstallmentSelection ? buildSchedule(totals.total, selectedTotalDownPayment, selectedMonths) : [],
+    [totals.total, selectedTotalDownPayment, selectedMonths, validInstallmentSelection]
   );
   const displayedCoupon = availableDiscount?.code || totals.discountCode;
   const couponAlreadyApplied = Boolean(totals.discountCode && (!availableDiscount || availableDiscount.code === totals.discountCode));
@@ -469,7 +474,7 @@ export default function Cart2CheckoutPage() {
                 ))}
               </div>
 
-              <h2>الدفعة الأولى</h2>
+              <h2>الدفعة الأولى لكل منتج</h2>
               <div className={styles.optionsGrid}>
                 {validDownPayments.map((option) => (
                   <button key={option} type="button" className={selectedDownPayment === option ? styles.option + ' ' + styles.optionActive : styles.option} aria-pressed={selectedDownPayment === option} onClick={() => setDownPayment(String(option))}>
@@ -481,6 +486,7 @@ export default function Cart2CheckoutPage() {
               {!validDownPayments.length ? <p className={styles.inlineError}>لا توجد دفعة مقدمة متاحة لهذا الإجمالي.</p> : null}
 
               <div className={styles.installmentSummary}>
+                <div><span>إجمالي الدفعة الأولى ({productQuantity} منتجات)</span><strong>{validInstallmentSelection ? formatMoney(selectedTotalDownPayment) : '—'}</strong></div>
                 <div><span>القسط الشهري التقريبي</span><strong>{validInstallmentSelection ? formatMoney(monthlyAmount) : '—'}</strong></div>
                 <div><span>لمدة</span><strong>{selectedMonths} شهر</strong></div>
               </div>
@@ -493,7 +499,7 @@ export default function Cart2CheckoutPage() {
                   <table className={styles.scheduleTable}>
                     <thead><tr><th>البند</th><th>التاريخ</th><th>المبلغ</th></tr></thead>
                     <tbody>
-                      <tr><td>الدفعة الأولى</td><td>اليوم</td><td>{formatMoney(selectedDownPayment)}</td></tr>
+                      <tr><td>الدفعة الأولى ({productQuantity} منتجات)</td><td>اليوم</td><td>{formatMoney(selectedTotalDownPayment)}</td></tr>
                       {scheduleRows.map((row) => (
                         <tr key={row.number}><td>القسط {row.number}</td><td>{row.date}</td><td>{formatMoney(row.amount)}</td></tr>
                       ))}
