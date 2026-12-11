@@ -51,15 +51,28 @@ export async function POST(request: NextRequest) {
       checkoutRequestId: submissionId,
       reviewToken
     };
-    const order = await orders.findOne(filter, { projection: { installmentInvoiceToken: 1, installmentContractToken: 1, paymentStatus: 1, total: 1 } });
+    const order = await orders.findOne(filter, { projection: { installmentInvoiceToken: 1, installmentContractToken: 1, paymentStatus: 1, total: 1, items: 1 } });
     if (!order) {
       return NextResponse.json({ ok: false, error: 'لم يتم العثور على الطلب أو تعذر التحقق من ملكيته.' }, { status: 404 });
     }
     if (order.paymentStatus && order.paymentStatus !== 'pending') {
       return NextResponse.json({ ok: false, error: 'لا يمكن تغيير التقسيط بعد بدء معالجة الدفع.' }, { status: 409 });
     }
-    if (installment === 'yes' && (!Number.isFinite(Number(order.total)) || downPayment >= Number(order.total))) {
-      return NextResponse.json({ ok: false, error: 'يجب أن تكون الدفعة المقدمة أقل من إجمالي الطلب.' }, { status: 400 });
+    const productQuantity = Array.isArray(order.items)
+      ? order.items.reduce((sum: number, item: { quantity?: unknown }) => {
+          const quantity = Math.floor(Number(item?.quantity) || 0);
+          return sum + (Number.isFinite(quantity) && quantity > 0 ? quantity : 0);
+        }, 0)
+      : 0;
+    const totalDownPayment = Math.round((downPayment * productQuantity + Number.EPSILON) * 100) / 100;
+
+    if (installment === 'yes' && (
+      !Number.isFinite(Number(order.total)) ||
+      productQuantity < 1 ||
+      !Number.isFinite(totalDownPayment) ||
+      totalDownPayment >= Number(order.total)
+    )) {
+      return NextResponse.json({ ok: false, error: 'يجب أن يكون إجمالي الدفعة المقدمة أقل من إجمالي الطلب.' }, { status: 400 });
     }
 
     const installmentInvoiceToken = installment === 'yes'
@@ -72,7 +85,7 @@ export async function POST(request: NextRequest) {
     await orders.updateOne(filter, {
       $set: {
         installment: installment === 'yes',
-        installmentDownPayment: installment === 'yes' ? downPayment : null,
+        installmentDownPayment: installment === 'yes' ? totalDownPayment : null,
         installmentMonths: installment === 'yes' ? months : null,
         ...(installment === 'yes' ? {
           installmentInvoiceToken,
