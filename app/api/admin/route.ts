@@ -11,7 +11,7 @@ import { isPhoneCaseProduct } from '@/lib/phone-case';
 import { DEFAULT_STORE_THEME, STORE_THEME_FIELDS, isStoreThemeColor, normalizeStoreTheme } from '@/lib/store-theme';
 import { normalizeCustomerContactFields } from '@/lib/customer-contact-fields';
 import { telegramApi } from '@/lib/telegram';
-import { encryptTelegramSecret, getTelegramRuntimeSettings, getTelegramSettingsForAdmin, normalizeTelegramAdminIds, validateTelegramWebhookUrl } from '@/lib/telegram-settings';
+import { encryptTelegramSecret, getTelegramBotToken, getTelegramRuntimeSettings, getTelegramSettingsForAdmin, getTelegramWebhookSecret, normalizeTelegramAdminIds, validateTelegramWebhookUrl } from '@/lib/telegram-settings';
 import {
   getCatalogImportJob,
   startCatalogImportJob,
@@ -943,32 +943,68 @@ async function performAction(db: Awaited<ReturnType<typeof getDb>>, admin: { id:
   }
 
   if (action === 'create-telegram-admin-link') {
-    // Re-register the current bot webhook using the exact saved URL and secret.
-    // This does not rotate, replace, or rewrite either saved webhook value.
-    const settings = await getTelegramRuntimeSettings(db);
-    if (!settings.botToken) throw new Error('أدخل توكن البوت واحفظه أولًا.');
-    if (!settings.webhookSecret || !settings.webhookUrl) {
-      throw new Error('تعذر تسجيل Webhook: تأكد من وجود عنوان Webhook وسرّه المحفوظين.');
+    // Read the bot token independently so an unreadable legacy webhook secret
+    // cannot prevent creating a link. An unreadable webhook secret is rotated
+    // and re-registered below using the currently available project key.
+    let botToken = '';
+    try {
+      botToken = await getTelegramBotToken(db);
+    } catch {
+      throw new Error('تعذر فك تشفير توكن البوت المحفوظ. أدخل التوكن الصحيح مرة أخرى في إعدادات تيليجرام ثم احفظه.');
+    }
+    if (!botToken) throw new Error('أدخل توكن البوت واحفظه أولًا.');
+
+    const telegramCollection = db.collection<{ _id: string; [key: string]: any }>('store_settings');
+    const savedSettings = await telegramCollection.findOne(
+      { _id: 'telegram' },
+      { projection: { webhookUrl: 1, botUsername: 1, webhookSecretEncrypted: 1 } }
+    );
+    const webhookUrl = validateTelegramWebhookUrl(savedSettings?.webhookUrl || process.env.TELEGRAM_WEBHOOK_URL || '');
+    if (!webhookUrl) throw new Error('أدخل رابط Webhook صالحًا من إعدادات تيليجرام.');
+
+    let webhookSecret = '';
+    let webhookSecretReplaced = false;
+    try {
+      webhookSecret = await getTelegramWebhookSecret(db);
+    } catch {
+      // The encrypted value cannot be recovered with this deployment's keys.
+      // Replace only the webhook secret; never change the bot token or admin IDs.
+      webhookSecretReplaced = true;
+    }
+    if (!webhookSecret) webhookSecretReplaced = true;
+    if (webhookSecretReplaced) {
+      webhookSecret = randomBytes(32).toString('base64url');
+      await telegramCollection.updateOne(
+        { _id: 'telegram' },
+        {
+          $set: {
+            webhookSecretEncrypted: encryptTelegramSecret(webhookSecret),
+            updatedAt: now,
+            updatedByAdminEmail: admin.email
+          }
+        },
+        { upsert: true }
+      );
     }
 
     await telegramApi<boolean>('setWebhook', {
-      url: settings.webhookUrl,
-      secret_token: settings.webhookSecret,
+      url: webhookUrl,
+      secret_token: webhookSecret,
       allowed_updates: ['message', 'callback_query'],
       drop_pending_updates: false
-    }, settings.botToken);
+    }, botToken);
 
     const webhookInfo = await telegramApi<{
       url?: string;
       pending_update_count?: number;
       last_error_message?: string;
-    }>('getWebhookInfo', {}, settings.botToken);
-    if (webhookInfo.url !== settings.webhookUrl) {
+    }>('getWebhookInfo', {}, botToken);
+    if (webhookInfo.url !== webhookUrl) {
       throw new Error('لم يؤكد تيليجرام تسجيل Webhook على العنوان المحفوظ؛ لم يتم إنشاء الرابط.');
     }
 
     const webhookStatus = webhookInfo.last_error_message ? 'error' : 'active';
-    await db.collection<{ _id: string; [key: string]: any }>('store_settings').updateOne(
+    await telegramCollection.updateOne(
       { _id: 'telegram' },
       { $set: {
         webhookStatus,
@@ -982,14 +1018,7 @@ async function performAction(db: Awaited<ReturnType<typeof getDb>>, admin: { id:
       { upsert: true }
     );
 
-    const telegramSettings = await db.collection<{
-      _id: string;
-      botUsername?: string;
-    }>('store_settings').findOne(
-      { _id: 'telegram' },
-      { projection: { botUsername: 1 } }
-    );
-    const botUsername = String(telegramSettings?.botUsername || '').trim().replace(/^@/, '');
+    const botUsername = String(savedSettings?.botUsername || '').trim().replace(/^@/, '');
     if (!/^[A-Za-z0-9_]{5,32}$/.test(botUsername)) {
       throw new Error('اختبر اتصال البوت أولًا حتى يتم حفظ اسم المستخدم، ثم أنشئ رابط المشرف.');
     }
@@ -997,7 +1026,7 @@ async function performAction(db: Awaited<ReturnType<typeof getDb>>, admin: { id:
     const payload = 'eeadmin_' + randomBytes(24).toString('base64url');
     const tokenHash = createHash('sha256').update(payload).digest('hex');
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
-    await db.collection<{ _id: string; [key: string]: any }>('store_settings').updateOne(
+    await telegramCollection.updateOne(
       { _id: 'telegram' },
       { $set: {
         adminLinkTokenHash: tokenHash,
@@ -1008,8 +1037,8 @@ async function performAction(db: Awaited<ReturnType<typeof getDb>>, admin: { id:
       { upsert: true }
     );
     return {
-      message: 'تم التأكد من تسجيل Webhook وإنشاء رابط ربط صالح لمدة 10 دقائق. افتحه من حساب المشرف الذي سيستقبل إشعارات الطلبات.',
-      link: 'https://t.me/' + botUsername + '?start=' + payload
+      message: 'تم إنشاء رابط ربط المشرف بنجاح.' + (webhookSecretReplaced ? ' وتم استبدال سر Webhook القديم غير القابل لفك التشفير وتسجيل السر الجديد.' : ''),
+      url: 'https://t.me/' + botUsername + '?start=' + payload
     };
   }
 
