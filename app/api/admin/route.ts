@@ -11,7 +11,7 @@ import { isPhoneCaseProduct } from '@/lib/phone-case';
 import { DEFAULT_STORE_THEME, STORE_THEME_FIELDS, isStoreThemeColor, normalizeStoreTheme } from '@/lib/store-theme';
 import { normalizeCustomerContactFields } from '@/lib/customer-contact-fields';
 import { telegramApi } from '@/lib/telegram';
-import { encryptTelegramSecret, getTelegramBotToken, getTelegramRuntimeSettings, getTelegramSettingsForAdmin, normalizeTelegramAdminIds, validateTelegramWebhookUrl } from '@/lib/telegram-settings';
+import { encryptTelegramSecret, getTelegramRuntimeSettings, getTelegramSettingsForAdmin, normalizeTelegramAdminIds, validateTelegramWebhookUrl } from '@/lib/telegram-settings';
 import {
   getCatalogImportJob,
   startCatalogImportJob,
@@ -943,12 +943,21 @@ async function performAction(db: Awaited<ReturnType<typeof getDb>>, admin: { id:
   }
 
   if (action === 'create-telegram-admin-link') {
-    // Creating a one-time admin link only needs the bot token.
-    // Do not decrypt the legacy webhook secret or re-register/modify the webhook here.
-    const botToken = await getTelegramBotToken(db);
-    if (!botToken) throw new Error('أدخل توكن البوت واحفظه أولًا.');
-    const profile = await telegramApi<{ id: number; username?: string }>('getMe', {}, botToken);
-    if (!profile.username) throw new Error('البوت لا يملك اسم مستخدم عامًا؛ اضبط Username للبوت من BotFather أولًا.');
+    // The settings screen enables this action only after a successful bot test
+    // has saved botUsername. Reuse that verified username instead of decrypting
+    // the bot token again or making any webhook/API changes.
+    const telegramSettings = await db.collection<{
+      _id: string;
+      botUsername?: string;
+    }>('store_settings').findOne(
+      { _id: 'telegram' },
+      { projection: { botUsername: 1 } }
+    );
+    const botUsername = String(telegramSettings?.botUsername || '').trim().replace(/^@/, '');
+    if (!/^[A-Za-z0-9_]{5,32}$/.test(botUsername)) {
+      throw new Error('اختبر اتصال البوت أولًا حتى يتم حفظ اسم المستخدم، ثم أنشئ رابط المشرف.');
+    }
+
     const payload = 'eeadmin_' + randomBytes(24).toString('base64url');
     const tokenHash = createHash('sha256').update(payload).digest('hex');
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
@@ -957,8 +966,6 @@ async function performAction(db: Awaited<ReturnType<typeof getDb>>, admin: { id:
       { $set: {
         adminLinkTokenHash: tokenHash,
         adminLinkExpiresAt: expiresAt,
-        botId: profile.id,
-        botUsername: profile.username,
         updatedAt: now,
         updatedByAdminEmail: admin.email
       } },
@@ -966,7 +973,7 @@ async function performAction(db: Awaited<ReturnType<typeof getDb>>, admin: { id:
     );
     return {
       message: 'تم إنشاء رابط ربط صالح لمدة 10 دقائق. افتحه من حساب المشرف الذي سيستقبل إشعارات الطلبات.',
-      link: 'https://t.me/' + profile.username + '?start=' + payload
+      link: 'https://t.me/' + botUsername + '?start=' + payload
     };
   }
 
