@@ -33,9 +33,11 @@ export type TelegramRuntimeSettings = {
 };
 
 function encryptionKey() {
-  const masterSecret = process.env.ADMIN_SESSION_SECRET || process.env.MONGODB_URI || '';
+  // The MongoDB URI is shared by projects using the same database, so prefer it
+  // as the stable Telegram encryption key. Keep ADMIN_SESSION_SECRET as legacy fallback.
+  const masterSecret = process.env.MONGODB_URI || process.env.ADMIN_SESSION_SECRET || '';
   if (masterSecret.length < 32) {
-    throw new Error('يلزم إعداد ADMIN_SESSION_SECRET ثابت بطول 32 حرفًا على الأقل لتشفير أسرار البوت.');
+    throw new Error('يلزم إعداد MONGODB_URI أو ADMIN_SESSION_SECRET ثابت بطول 32 حرفًا على الأقل لتشفير أسرار البوت.');
   }
   return createHash('sha256').update('ee:telegram-settings:v1:').update(masterSecret).digest();
 }
