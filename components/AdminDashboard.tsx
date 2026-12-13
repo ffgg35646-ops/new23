@@ -1195,10 +1195,18 @@ export default function AdminDashboard({ initialAdmin, initialAdminColors = DEFA
       setTelegramAdminLink('');
       try {
         await apiPost({ action: 'test-telegram-connection' });
-        await apiPost({ action: 'update-telegram-webhook' });
         setTelegramConnectionOk(true);
-      } catch {
+      } catch (reason) {
         setTelegramConnectionOk(false);
+        setError(reason instanceof Error ? reason.message : 'فشل اختبار اتصال البوت.');
+        await loadView('store-telegram');
+        return;
+      }
+
+      try {
+        await apiPost({ action: 'update-telegram-webhook' });
+      } catch (reason) {
+        setError('اتصال البوت ناجح، لكن تحديث Webhook فشل: ' + (reason instanceof Error ? reason.message : 'خطأ غير معروف.'));
       }
       await loadView('store-telegram');
     } catch (reason) {
