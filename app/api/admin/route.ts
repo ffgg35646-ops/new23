@@ -11,7 +11,7 @@ import { isPhoneCaseProduct } from '@/lib/phone-case';
 import { DEFAULT_STORE_THEME, STORE_THEME_FIELDS, isStoreThemeColor, normalizeStoreTheme } from '@/lib/store-theme';
 import { normalizeCustomerContactFields } from '@/lib/customer-contact-fields';
 import { telegramApi } from '@/lib/telegram';
-import { encryptTelegramSecret, getTelegramRuntimeSettings, getTelegramSettingsForAdmin, normalizeTelegramAdminIds, validateTelegramWebhookUrl } from '@/lib/telegram-settings';
+import { encryptTelegramSecret, getTelegramBotToken, getTelegramRuntimeSettings, getTelegramSettingsForAdmin, normalizeTelegramAdminIds, validateTelegramWebhookUrl } from '@/lib/telegram-settings';
 import {
   getCatalogImportJob,
   startCatalogImportJob,
@@ -943,16 +943,11 @@ async function performAction(db: Awaited<ReturnType<typeof getDb>>, admin: { id:
   }
 
   if (action === 'create-telegram-admin-link') {
-    const settings = await getTelegramRuntimeSettings(db);
-    if (!settings.botToken) throw new Error('أدخل توكن البوت واحفظه أولًا.');
-    if (!settings.webhookSecret || !settings.webhookUrl) throw new Error('أكمل إعداد Webhook واحفظه أولًا.');
-    await telegramApi<boolean>('setWebhook', {
-      url: settings.webhookUrl,
-      secret_token: settings.webhookSecret,
-      allowed_updates: ['message', 'callback_query'],
-      drop_pending_updates: false
-    });
-    const profile = await telegramApi<{ id: number; username?: string }>('getMe', {});
+    // Creating a one-time admin link only needs the bot token.
+    // Do not decrypt the legacy webhook secret or re-register/modify the webhook here.
+    const botToken = await getTelegramBotToken(db);
+    if (!botToken) throw new Error('أدخل توكن البوت واحفظه أولًا.');
+    const profile = await telegramApi<{ id: number; username?: string }>('getMe', {}, botToken);
     if (!profile.username) throw new Error('البوت لا يملك اسم مستخدم عامًا؛ اضبط Username للبوت من BotFather أولًا.');
     const payload = 'eeadmin_' + randomBytes(24).toString('base64url');
     const tokenHash = createHash('sha256').update(payload).digest('hex');
