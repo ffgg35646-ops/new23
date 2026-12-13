@@ -57,11 +57,31 @@ async function sendInitialAdminOrderNotification(db: Awaited<ReturnType<typeof g
   try {
     const settings = await getTelegramRuntimeSettings(db);
     if (!settings.botToken || settings.adminIds.length === 0) return false;
+
+    const configuredOrigin = process.env.NEXT_PUBLIC_SITE_URL ||
+      process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL || '';
+    let documentUrl = '';
+    if (configuredOrigin && order.adminOrderToken) {
+      try {
+        const normalizedOrigin = configuredOrigin.startsWith('https://') || configuredOrigin.startsWith('http://')
+          ? configuredOrigin
+          : 'https://' + configuredOrigin;
+        const origin = new URL(normalizedOrigin).origin;
+        documentUrl = new URL('/admin-order/' + order.adminOrderToken, origin).toString();
+      } catch {
+        documentUrl = '';
+      }
+    }
+
     await Promise.all(settings.adminIds.map((adminId) =>
       sendTelegramMessage(
         Number(adminId),
         '📥 طلب جديد — معلومات أولية\n\n' + formatOrderForAdmin(order),
-        undefined,
+        documentUrl ? {
+          reply_markup: {
+            inline_keyboard: [[{ text: '📂 فتح الطلب والمستندات', url: documentUrl }]]
+          }
+        } : undefined,
         settings.botToken
       )
     ));
