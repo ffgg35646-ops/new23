@@ -1222,9 +1222,9 @@ export default function AdminDashboard({ initialAdmin, initialAdminColors = DEFA
     setNotice('');
     setTelegramAdminLink('');
     try {
-      const result = await apiPost<{ message?: string; link?: string }>({ action: 'create-telegram-admin-link' });
-      if (!result.link) throw new Error('لم يتم إنشاء رابط الربط.');
-      setTelegramAdminLink(result.link);
+      const result = await apiPost<{ message?: string; url?: string }>({ action: 'create-telegram-admin-link' });
+      if (!result.url) throw new Error('لم يتم إنشاء رابط الربط.');
+      setTelegramAdminLink(result.url);
       setNotice(result.message || 'تم إنشاء رابط ربط المشرف.');
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'تعذر إنشاء رابط ربط المشرف.');
