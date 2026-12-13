@@ -943,9 +943,45 @@ async function performAction(db: Awaited<ReturnType<typeof getDb>>, admin: { id:
   }
 
   if (action === 'create-telegram-admin-link') {
-    // The settings screen enables this action only after a successful bot test
-    // has saved botUsername. Reuse that verified username instead of decrypting
-    // the bot token again or making any webhook/API changes.
+    // Re-register the current bot webhook using the exact saved URL and secret.
+    // This does not rotate, replace, or rewrite either saved webhook value.
+    const settings = await getTelegramRuntimeSettings(db);
+    if (!settings.botToken) throw new Error('أدخل توكن البوت واحفظه أولًا.');
+    if (!settings.webhookSecret || !settings.webhookUrl) {
+      throw new Error('تعذر تسجيل Webhook: تأكد من وجود عنوان Webhook وسرّه المحفوظين.');
+    }
+
+    await telegramApi<boolean>('setWebhook', {
+      url: settings.webhookUrl,
+      secret_token: settings.webhookSecret,
+      allowed_updates: ['message', 'callback_query'],
+      drop_pending_updates: false
+    }, settings.botToken);
+
+    const webhookInfo = await telegramApi<{
+      url?: string;
+      pending_update_count?: number;
+      last_error_message?: string;
+    }>('getWebhookInfo', {}, settings.botToken);
+    if (webhookInfo.url !== settings.webhookUrl) {
+      throw new Error('لم يؤكد تيليجرام تسجيل Webhook على العنوان المحفوظ؛ لم يتم إنشاء الرابط.');
+    }
+
+    const webhookStatus = webhookInfo.last_error_message ? 'error' : 'active';
+    await db.collection<{ _id: string; [key: string]: any }>('store_settings').updateOne(
+      { _id: 'telegram' },
+      { $set: {
+        webhookStatus,
+        webhookRegisteredUrl: webhookInfo.url,
+        pendingUpdateCount: Number(webhookInfo.pending_update_count || 0),
+        lastWebhookError: webhookInfo.last_error_message || '',
+        lastWebhookCheck: now,
+        updatedAt: now,
+        updatedByAdminEmail: admin.email
+      } },
+      { upsert: true }
+    );
+
     const telegramSettings = await db.collection<{
       _id: string;
       botUsername?: string;
@@ -972,7 +1008,7 @@ async function performAction(db: Awaited<ReturnType<typeof getDb>>, admin: { id:
       { upsert: true }
     );
     return {
-      message: 'تم إنشاء رابط ربط صالح لمدة 10 دقائق. افتحه من حساب المشرف الذي سيستقبل إشعارات الطلبات.',
+      message: 'تم التأكد من تسجيل Webhook وإنشاء رابط ربط صالح لمدة 10 دقائق. افتحه من حساب المشرف الذي سيستقبل إشعارات الطلبات.',
       link: 'https://t.me/' + botUsername + '?start=' + payload
     };
   }
