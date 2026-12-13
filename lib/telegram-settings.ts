@@ -118,6 +118,14 @@ export function validateTelegramWebhookUrl(value: string) {
   }
 }
 
+export async function getTelegramBotToken(db?: Db): Promise<string> {
+  const database = db || await getDb();
+  const document = await database.collection<TelegramSettingsDocument>('store_settings').findOne({ _id: 'telegram' });
+  return document?.botTokenEncrypted
+    ? decryptTelegramSecret(document.botTokenEncrypted)
+    : process.env.TELEGRAM_BOT_TOKEN || '';
+}
+
 export async function getTelegramRuntimeSettings(db?: Db): Promise<TelegramRuntimeSettings> {
   const database = db || await getDb();
   const document = await database.collection<TelegramSettingsDocument>('store_settings').findOne({ _id: 'telegram' });
