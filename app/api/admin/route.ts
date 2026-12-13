@@ -883,9 +883,17 @@ async function performAction(db: Awaited<ReturnType<typeof getDb>>, admin: { id:
   }
 
   if (action === 'test-telegram-connection') {
-    const settings = await getTelegramRuntimeSettings(db);
-    if (!settings.botToken) throw new Error('لم يتم إدخال توكن البوت بعد.');
-    const profile = await telegramApi<{ id: number; username?: string; first_name?: string }>('getMe', {});
+    // Connection testing must validate only the saved bot token. Loading all
+    // runtime settings also decrypts the webhook secret and can falsely mark
+    // a valid replacement token as disconnected when that separate secret is legacy.
+    let botToken = '';
+    try {
+      botToken = await getTelegramBotToken(db);
+    } catch {
+      throw new Error('تعذر قراءة توكن البوت المحفوظ. أعد إدخال التوكن واحفظه ثم أعد الاختبار.');
+    }
+    if (!botToken) throw new Error('لم يتم إدخال توكن البوت بعد.');
+    const profile = await telegramApi<{ id: number; username?: string; first_name?: string }>('getMe', {}, botToken);
     await db.collection<{ _id: string; [key: string]: any }>('store_settings').updateOne(
       { _id: 'telegram' },
       {
